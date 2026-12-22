@@ -1,0 +1,289 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>Musicnauts</title>
+<meta name="claude:search" content="A space-themed ear training game for learning and guessing music intervals over a tonic drone. Pick the interval you hear to dodge an asteroid; a wrong answer costs one of three lives. Eight levels move through new keys.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&family=Exo+2:wght@400;600&display=swap">
+<style>
+/* layout: HUD on top, viewscreen fills the middle, answer console at the bottom */
+:root{color-scheme:dark;--void:#080b1f;--panel:#121738;--edge:#303a78;--ink:#eef1ff;--dim:#9aa4d6;--beam:#4fe3ff;--flare:#ffb347;--hit:#ff5c7a;--good:#6dffb0;
+--display:"Chakra Petch",ui-sans-serif,sans-serif;--body:"Exo 2",system-ui,sans-serif}
+html,body{height:100%}
+body{background:var(--void);color:var(--ink);font-family:var(--body);font-size:15px;overflow:hidden}
+#app{height:100%;display:flex;flex-direction:column;max-width:900px;margin:0 auto;box-sizing:border-box;padding-block:10px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));gap:8px;position:relative}
+h1,h2{font-family:var(--display);margin:0;text-wrap:balance}
+button{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--edge);border-radius:6px;padding:8px 12px;cursor:pointer}
+button:hover:not(:disabled){border-color:var(--beam)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--beam);outline-offset:2px}
+button:disabled{opacity:.45;cursor:default}
+.primary{background:var(--beam);color:var(--void);border-color:var(--beam);font-family:var(--display);font-weight:700;font-size:17px;padding:11px 26px}
+header{display:flex;flex-wrap:wrap;gap:4px 18px;align-items:center;justify-content:space-between;font-family:var(--display)}
+.stat small{display:block;color:var(--dim);font-size:11px;letter-spacing:.1em;text-transform:uppercase}
+.stat b{font-size:17px;font-variant-numeric:tabular-nums}
+#lives{color:var(--flare);letter-spacing:4px}
+#screen{position:relative;flex:1;min-height:120px;border:1px solid var(--edge);border-radius:14px;overflow:hidden}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+#msg{position:absolute;left:8px;right:8px;top:8px;text-align:center;font-family:var(--display);font-size:17px;text-shadow:0 2px 6px var(--void),0 0 14px var(--void)}
+#msg.good{color:var(--good)}#msg.bad{color:var(--hit)}
+#after{position:absolute;bottom:8px;left:0;right:0;display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
+.controls{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;color:var(--dim)}
+.controls label{display:flex;gap:6px;align-items:center}
+input[type=range]{width:110px;accent-color:var(--beam)}
+#answers{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+#answers button{padding:7px 2px;line-height:1.15;font-size:12px;color:var(--dim)}
+#answers b{display:block;font-family:var(--display);font-size:19px;color:var(--ink)}
+#answers button.right{border-color:var(--good);box-shadow:0 0 0 1px var(--good) inset;opacity:1}
+#answers button.wrong{border-color:var(--hit);box-shadow:0 0 0 1px var(--hit) inset;opacity:1}
+@media(min-width:640px){#answers{grid-template-columns:repeat(6,minmax(0,1fr))}}
+#overlay[hidden]{display:none}
+#overlay{position:absolute;inset:0;background:rgba(8,11,31,.93);overflow:auto;display:flex;padding:16px;z-index:5}
+#card{margin:auto;max-width:520px;width:100%;text-align:center;display:flex;flex-direction:column;gap:14px;align-items:center}
+#card h1{font-size:clamp(38px,11vw,64px);letter-spacing:.04em;color:var(--beam);text-shadow:0 0 24px rgba(79,227,255,.45)}
+#card h2{font-size:28px}
+#card p{margin:0;color:var(--dim);line-height:1.5}
+.learn{display:flex;flex-direction:column;gap:6px;width:100%}
+.learn button{display:flex;justify-content:space-between;gap:10px;text-align:left}
+.learn span:last-child{color:var(--dim);font-size:13px;text-align:right}
+.eyebrow{font-family:var(--display);color:var(--flare);letter-spacing:.14em;text-transform:uppercase;font-size:12px}
+</style>
+
+<div id="app">
+  <header>
+    <div class="stat"><small>Sector</small><b id="sector">Launch Pad</b></div>
+    <div class="stat"><small>Key center</small><b id="key">C</b></div>
+    <div class="stat"><small>Dodged</small><b id="prog">0 / 8</b></div>
+    <div class="stat"><small>Score</small><b id="score">0</b></div>
+    <div class="stat"><small>Lives</small><b id="lives" aria-live="polite">▲▲▲</b></div>
+  </header>
+  <div id="screen">
+    <canvas id="c" aria-hidden="true"></canvas>
+    <div id="msg" role="status"></div>
+    <div id="after"></div>
+  </div>
+  <div class="controls">
+    <button id="replay">↻ Replay interval</button>
+    <label>Drone <input id="vol" type="range" min="0" max="100" value="55"></label>
+  </div>
+  <div id="answers"></div>
+  <div id="overlay"><div id="card"></div></div>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+const IV=[null,
+ ['m2','Minor 2nd','Jaws theme'],['M2','Major 2nd','Frère Jacques'],['m3','Minor 3rd','Greensleeves'],
+ ['M3','Major 3rd','When the Saints Go Marching In'],['P4','Perfect 4th','Here Comes the Bride'],['TT','Tritone','The Simpsons theme'],
+ ['P5','Perfect 5th','Twinkle, Twinkle'],['m6','Minor 6th','The Entertainer (first big leap)'],['M6','Major 6th','My Bonnie'],
+ ['m7','Minor 7th','“Somewhere” from West Side Story'],['M7','Major 7th','One half step shy of the octave'],['P8','Octave','Over the Rainbow']];
+const DOWN={1:'Für Elise',2:'Mary Had a Little Lamb',3:'Hey Jude',4:'Beethoven’s 5th',5:'Eine kleine Nachtmusik (opening)',7:'The Flintstones theme',12:'“Willow Weep for Me”'};
+// tonic = [letter index, midi]
+const LEVELS=[
+ {name:'Launch Pad',key:'C',tonic:[0,60],set:[4,7,12],dir:'up',planet:'#4f7dff',drone:['sawtooth',500,.05,4,'Warm engine hum']},
+ {name:'Moon Base',key:'G',tonic:[4,55],set:[4,5,7,12],dir:'up',planet:'#c9cce0',drone:['triangle',1200,.08,3,'Soft lunar pad']},
+ {name:'Mars',key:'D',tonic:[1,62],set:[2,3,4,5,7],dir:'up',planet:'#ff7a4a',drone:['square',450,.12,5,'Hollow red-planet reed']},
+ {name:'Asteroid Belt',key:'F',tonic:[3,65],set:[1,2,3,4,5,7],dir:'up',planet:'#a98b6f',drone:['sawtooth',800,.35,9,'Grinding shimmer']},
+ {name:'Jupiter',key:'B♭',tonic:[6,58],set:[3,4,5,6,7,8,9,12],dir:'up',planet:'#e8b27a',drone:['sawtooth',380,.2,6,'Heavy gas-giant swell']},
+ {name:'Saturn Rings',key:'E',tonic:[2,64],set:[1,2,3,4,5,6,7,8,9,10,11,12],dir:'up',planet:'#f3d98b',ring:1,drone:['triangle',2200,.6,8,'Ringing orbit']},
+ {name:'Neptune',key:'A♭',tonic:[5,68],set:[1,2,3,4,5,6,7,8,9,10,11,12],dir:'down',planet:'#3fb6d8',drone:['square',700,.25,11,'Icy pulse']},
+ {name:'Deep Space',key:'F♯',tonic:[3,66],set:[1,2,3,4,5,6,7,8,9,10,11,12],dir:'both',planet:'#9b6bff',drone:['sawtooth',650,.9,14,'Warped void']}];
+const NEED=8;
+
+/* ---------- audio ---------- */
+let ac,master,droneBus,drone=null,notes=[];
+const hz=m=>440*Math.pow(2,(m-69)/12);
+function audio(){
+  if(!ac){
+    ac=new (window.AudioContext||window.webkitAudioContext)();
+    master=ac.createDynamicsCompressor();master.connect(ac.destination);
+    droneBus=ac.createGain();droneBus.connect(master);setVol();
+  }
+  if(ac.state!=='running')ac.resume();
+}
+function setVol(){if(droneBus)droneBus.gain.value=$('vol').value/100*.45}
+function startDrone(L){
+  const [type,cut,rate,detune]=L.drone,t=ac.currentTime;
+  if(drone){const d=drone;d.g.gain.cancelScheduledValues(t);d.g.gain.setTargetAtTime(0,t,.5);d.all.forEach(o=>o.stop(t+3))}
+  const g=ac.createGain(),f=ac.createBiquadFilter(),lfo=ac.createOscillator(),depth=ac.createGain(),all=[lfo];
+  g.gain.setValueAtTime(0,t);g.gain.setTargetAtTime(1,t,.6);
+  f.type='lowpass';f.frequency.value=cut;lfo.frequency.value=rate;depth.gain.value=cut*.45;
+  lfo.connect(depth);depth.connect(f.frequency);f.connect(g);g.connect(droneBus);
+  // tonic only, in two octaves
+  [[-24,.22],[-12,.17]].forEach(([off,a])=>[-detune,detune].forEach(c=>{
+    const o=ac.createOscillator(),v=ac.createGain();o.type=type;o.frequency.value=hz(L.tonic[1]+off);o.detune.value=c;
+    v.gain.value=type==='square'?a*.6:a;o.connect(v);v.connect(f);all.push(o);
+  }));
+  all.forEach(o=>o.start());drone={g,all};
+}
+function tone(m,when,len){
+  const g=ac.createGain();g.connect(master);
+  g.gain.setValueAtTime(0,when);g.gain.linearRampToValueAtTime(.34,when+.015);
+  g.gain.exponentialRampToValueAtTime(.001,when+len);
+  [[1,'triangle',1],[2,'sine',.25]].forEach(([k,type,a])=>{
+    const o=ac.createOscillator(),v=ac.createGain();o.type=type;o.frequency.value=hz(m)*k;v.gain.value=a;
+    o.connect(v);v.connect(g);o.start(when);o.stop(when+len);notes.push(o);o.onended=()=>notes=notes.filter(n=>n!==o);
+  });
+}
+function playIv(semi,sign){
+  audio();notes.forEach(o=>{try{o.stop()}catch(e){}});
+  const t=ac.currentTime+.05,m=S.L.tonic[1];
+  tone(m,t,.9);tone(m+semi*sign,t+.75,1.4);
+}
+function thud(){
+  const n=ac.sampleRate*.5,b=ac.createBuffer(1,n,ac.sampleRate),d=b.getChannelData(0);
+  for(let i=0;i<n;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/n,3);
+  const s=ac.createBufferSource(),f=ac.createBiquadFilter(),g=ac.createGain();
+  s.buffer=b;f.type='lowpass';f.frequency.value=300;g.gain.value=.6;s.connect(f);f.connect(g);g.connect(master);s.start();
+}
+
+/* ---------- spelling ---------- */
+function spell(semi,sign){
+  const L=S.L,letters='CDEFGAB',pc=[0,2,4,5,7,9,11],step=[0,1,1,2,2,3,3,4,5,5,6,6,7][semi];
+  const i=((L.tonic[0]+step*sign)%7+7)%7;
+  let diff=((L.tonic[1]+semi*sign-pc[i])%12+12)%12;if(diff>6)diff-=12;
+  return letters[i]+({'-2':'♭♭','-1':'♭',0:'',1:'♯',2:'x'})[diff];
+}
+
+/* ---------- game ---------- */
+let S={L:LEVELS[0]},timer=0,overlayOpen=true;
+let best=0;try{best=+localStorage.getItem('musicnauts-best')||0}catch(e){}
+function hud(){
+  $('sector').textContent=(S.level+1||1)+'. '+S.L.name;$('key').textContent=S.L.key;
+  $('prog').textContent=(S.done||0)+' / '+NEED;$('score').textContent=S.score||0;
+  const n=S.lives??3;$('lives').textContent='▲'.repeat(n)+'△'.repeat(3-n);
+}
+function say(text,cls){$('msg').textContent=text;$('msg').className=cls||''}
+function show(html){$('card').innerHTML=html;$('overlay').hidden=false;$('overlay').scrollTop=0;overlayOpen=true}
+function hide(){$('overlay').hidden=true;overlayOpen=false}
+function title(){
+  show(`<span class="eyebrow">An interval expedition</span><h1>MUSICNAUTS</h1>
+  <p>A drone holds your home note. Listen to the interval and name it to dodge the asteroid. Miss, and your ship takes the hit. You get 3 lives for the whole voyage.</p>
+  <p>Eight sectors, each in a new key.${best?' Best score: '+best+'.':''} Turn your sound on.</p>
+  <button class="primary" id="go">Launch</button>`);
+  $('go').onclick=()=>{audio();newGame()};
+}
+function newGame(){S={level:0,lives:3,score:0,streak:0};briefing()}
+function briefing(){
+  clearTimeout(timer);
+  S.L=LEVELS[S.level];S.done=0;S.q=null;S.locked=true;S.last=null;
+  rock.state='gone';startDrone(S.L);hud();say('');$('after').innerHTML='';buttons();
+  const L=S.L,dirText={up:'Intervals rise from the tonic.',down:'New twist: intervals now fall from the tonic.',both:'Intervals can rise or fall.'}[L.dir];
+  show(`<span class="eyebrow">Sector ${S.level+1} of ${LEVELS.length} · Key of ${L.key}</span><h2>${L.name}</h2>
+  <p>${L.drone[4]}. ${dirText} Dodge ${NEED} asteroids to jump onward.</p>
+  <p>Flight school: tap to hear each one.</p><div class="learn">${L.set.map(s=>{
+    const song=L.dir==='down'?(DOWN[s]?'Falling: '+DOWN[s]:'Listen for the fall'):IV[s][2];
+    return `<button data-s="${s}"><span>▶ ${IV[s][1]}</span><span>${song}</span></button>`}).join('')}</div>
+  <button class="primary" id="go">Start sector</button>`);
+  $('card').querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>playIv(+b.dataset.s,L.dir==='down'?-1:1));
+  $('go').onclick=()=>{hide();next()};
+}
+function buttons(){
+  $('answers').innerHTML='';
+  S.L.set.forEach(s=>{
+    const b=document.createElement('button');b.dataset.s=s;b.disabled=true;
+    b.innerHTML=`<b>${IV[s][0]}</b>${IV[s][1]}`;b.onclick=()=>answer(s);$('answers').appendChild(b);
+  });
+}
+function next(){
+  clearTimeout(timer);$('after').innerHTML='';
+  const set=S.L.set;let s;
+  do{s=set[Math.random()*set.length|0]}while(s===S.last);
+  const sign=S.L.dir==='up'?1:S.L.dir==='down'?-1:(Math.random()<.5?1:-1);
+  S.q={s,sign};S.last=s;S.locked=false;
+  [...$('answers').children].forEach(b=>{b.disabled=false;b.className=''});
+  say('Asteroid incoming! Name the interval'+(S.L.dir==='both'?(sign>0?' (rising)':' (falling)'):''));
+  rock.spawn();playIv(s,sign);
+}
+function answer(g){
+  if(S.locked||overlayOpen)return;S.locked=true;
+  const {s,sign}=S.q,ok=g===s,arrow=`${spell(0,1)} ${sign>0?'up':'down'} to ${spell(s,sign)}`;
+  [...$('answers').children].forEach(b=>{const v=+b.dataset.s;b.disabled=true;if(v===s)b.className='right';else if(v===g)b.className='wrong'});
+  if(ok){
+    S.done++;S.streak++;S.score+=(S.level+1)*(100+Math.min(S.streak-1,5)*20);
+    ship.dodge();rock.state='pass';
+    say(`Dodged! ${IV[s][1]}: ${arrow}`,'good');
+    saveBest();hud();
+    timer=setTimeout(()=>{if(S.done>=NEED)levelUp();else next()},1900);
+  }else{
+    S.lives--;S.streak=0;rock.state='crash';hud();
+    say(`Hit! That was a ${IV[s][1]}: ${arrow}`,'bad');
+    const add=(t,fn)=>{const b=document.createElement('button');b.textContent=t;b.onclick=fn;$('after').appendChild(b);return b};
+    add('▶ Correct answer',()=>playIv(s,sign));
+    add('▶ Your guess',()=>playIv(g,sign));
+    add(S.lives?'Fly on':'See results',()=>{if(S.lives)next();else over()}).className='primary';
+    timer=setTimeout(()=>playIv(s,sign),900);
+  }
+}
+function saveBest(){if(S.score>best){best=S.score;try{localStorage.setItem('musicnauts-best',best)}catch(e){}}}
+function levelUp(){
+  if(S.level<LEVELS.length-1){S.level++;briefing();return}
+  S.locked=true;
+  show(`<span class="eyebrow">Voyage complete</span><h2>You crossed Deep Space</h2><p>Score ${S.score} with ${S.lives} ${S.lives===1?'life':'lives'} left.</p><button class="primary" id="go">Fly again</button>`);
+  $('go').onclick=newGame;
+}
+function over(){
+  clearTimeout(timer);$('after').innerHTML='';
+  show(`<span class="eyebrow">Ship lost</span><h2>Out of lives at ${S.L.name}</h2><p>Score ${S.score}. Best ${best}.</p><button class="primary" id="go">Fly again</button>`);
+  $('go').onclick=newGame;
+}
+$('replay').onclick=()=>{if(S.q&&!overlayOpen){clearTimeout(S.locked&&!$('after').children.length?0:timer);playIv(S.q.s,S.q.sign)}};
+$('vol').oninput=setVol;
+addEventListener('keydown',e=>{
+  if(e.repeat||overlayOpen||e.target.tagName==='INPUT'||e.ctrlKey||e.metaKey)return;
+  const k=e.key.toLowerCase();
+  if(k==='r'){$('replay').click();return}
+  const i='1234567890-='.indexOf(e.key);
+  if(i>=0&&S.L.set[i])answer(S.L.set[i]);
+});
+document.addEventListener('visibilitychange',()=>{if(ac){document.hidden?ac.suspend():ac.resume()}});
+
+/* ---------- viewscreen ---------- */
+const cv=$('c'),x=cv.getContext('2d'),calm=matchMedia('(prefers-reduced-motion: reduce)').matches;
+let W=0,H=0;
+new ResizeObserver(()=>{const d=devicePixelRatio||1;W=cv.clientWidth;H=cv.clientHeight;cv.width=W*d;cv.height=H*d;x.setTransform(d,0,0,d,0,0)}).observe(cv);
+const stars=Array.from({length:110},()=>({x:Math.random(),y:Math.random(),z:Math.random()*.9+.1}));
+let bits=[];
+const ship={y:0,target:0,flash:0,dodge(){this.target=Math.random()<.5?-1:1;setTimeout(()=>this.target=0,900)}};
+const rock={state:'gone',x:1.2,y:0,a:0,pts:Array.from({length:11},()=>.75+Math.random()*.35),spawn(){this.state='come';this.x=1.15;this.y=0;this.pts=this.pts.map(()=>.75+Math.random()*.35)}};
+function boom(px,py){for(let i=0;i<34;i++){const a=Math.random()*7,v=1+Math.random()*4;bits.push({x:px,y:py,vx:Math.cos(a)*v,vy:Math.sin(a)*v,l:1})}}
+let prev=performance.now();
+function frame(now){
+  const k=Math.min((now-prev)/16.7,3);prev=now;
+  x.clearRect(0,0,W,H);
+  x.fillStyle='#eef1ff';
+  stars.forEach(s=>{if(!calm)s.x-=.0009*s.z*k;if(s.x<0){s.x=1;s.y=Math.random()}x.globalAlpha=s.z;x.fillRect(s.x*W,s.y*H,s.z*2.4,s.z*2.4)});
+  x.globalAlpha=1;
+  const R=Math.min(W,H)*.34,px=W*.84,py=H*.86,col=S.L.planet;
+  const g=x.createRadialGradient(px-R*.4,py-R*.4,R*.1,px,py,R);g.addColorStop(0,col);g.addColorStop(1,'#0c0f2a');
+  x.fillStyle=g;x.beginPath();x.arc(px,py,R,0,7);x.fill();
+  if(S.L.ring){x.strokeStyle=col;x.lineWidth=R*.1;x.beginPath();x.ellipse(px,py,R*1.6,R*.35,-.3,0,7);x.stroke()}
+  const sz=Math.max(16,Math.min(34,H*.11)),sx=Math.max(sz*2.2,W*.18);
+  ship.y+=(ship.target*H*.26-ship.y)*.14*k;ship.flash=Math.max(0,ship.flash-.025*k);
+  const sy=H*.55+ship.y+(calm?0:Math.sin(now/600)*4);
+  x.save();x.translate(sx,sy);x.rotate(ship.target*.18);
+  x.fillStyle='#ffb347';x.beginPath();x.moveTo(-sz,-sz*.3);x.lineTo(-sz*(1.6+Math.random()*.5),0);x.lineTo(-sz,sz*.3);x.fill();
+  x.fillStyle='#4fe3ff';x.beginPath();x.moveTo(-sz*.5,-sz*.4);x.lineTo(-sz*1.1,-sz);x.lineTo(sz*.1,-sz*.4);x.moveTo(-sz*.5,sz*.4);x.lineTo(-sz*1.1,sz);x.lineTo(sz*.1,sz*.4);x.fill();
+  x.fillStyle=ship.flash>0?'#ff5c7a':'#eef1ff';x.beginPath();x.moveTo(sz*1.5,0);x.quadraticCurveTo(sz*.4,-sz*.75,-sz,-sz*.45);x.lineTo(-sz,sz*.45);x.quadraticCurveTo(sz*.4,sz*.75,sz*1.5,0);x.fill();
+  x.fillStyle='#303a78';x.beginPath();x.arc(sz*.35,0,sz*.25,0,7);x.fill();
+  x.restore();
+  if(rock.state!=='gone'){
+    const hold=Math.max(.6,(sx+sz*4)/W);
+    if(rock.state==='come')rock.x+=(hold-rock.x)*.035*k;
+    else rock.x-=(rock.state==='crash'?.028:.022)*k;
+    if(!calm)rock.a+=.012*k;
+    const rx=rock.x*W,ry=H*.55;
+    x.save();x.translate(rx,ry);x.rotate(rock.a);const r=sz*1.35;
+    x.fillStyle='#8b7a72';x.beginPath();rock.pts.forEach((p,i)=>{const a=i/rock.pts.length*6.283;x.lineTo(Math.cos(a)*r*p,Math.sin(a)*r*p)});x.closePath();x.fill();
+    x.fillStyle='#5d504d';[[-.3,-.2,.22],[.32,.25,.16],[.15,-.4,.1]].forEach(([a,b,c])=>{x.beginPath();x.arc(a*r,b*r,c*r,0,7);x.fill()});
+    x.restore();
+    if(rock.state==='crash'&&rx<sx+sz*1.8){rock.state='gone';boom(sx+sz,ry);ship.flash=1;thud()}
+    if(rx<-60)rock.state='gone';
+  }
+  bits=bits.filter(b=>b.l>0);
+  bits.forEach(b=>{b.x+=b.vx*k;b.y+=b.vy*k;b.l-=.025*k;x.globalAlpha=Math.max(0,b.l);x.fillStyle=b.l>.5?'#ffb347':'#ff5c7a';x.fillRect(b.x,b.y,4,4)});
+  x.globalAlpha=1;
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+hud();buttons();title();
+</script>
+
+</body></html>
