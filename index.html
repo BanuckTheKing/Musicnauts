@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Musicnauts</title>
-<meta name="claude:search" content="A space-themed ear training game for learning and guessing music intervals over a tonic drone. Pick the interval you hear to dodge an asteroid; a wrong answer costs one of three lives. Eight levels move through new keys.">
+<meta name="claude:search" content="A space-themed ear training game for learning and guessing music intervals over a tonic drone. Pick the interval you hear to dodge an asteroid; a wrong answer costs one of three lives. Three difficulties and eight levels that move through new keys.">
 
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&family=Exo+2:wght@400;600&display=swap">
 <style>
@@ -51,6 +51,20 @@ input[type=range]{width:110px;accent-color:var(--beam)}
 .learn button{display:flex;justify-content:space-between;gap:10px;text-align:left}
 .learn span:last-child{color:var(--dim);font-size:13px;text-align:right}
 .eyebrow{font-family:var(--display);color:var(--flare);letter-spacing:.14em;text-transform:uppercase;font-size:12px}
+/* title screen choices */
+.modes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;width:100%}
+.modes button{display:flex;flex-direction:column;gap:4px;padding:10px 6px;font-size:13px;line-height:1.35;color:var(--dim)}
+.modes b{font-family:var(--display);font-size:16px;color:var(--ink)}
+[aria-pressed=true]{border-color:var(--beam);box-shadow:0 0 0 1px var(--beam) inset}
+.row{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;align-items:center;color:var(--dim)}
+select{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--edge);border-radius:6px;padding:8px}
+.paint{display:inline-block;width:14px;height:14px;border-radius:50%;margin-right:8px;vertical-align:-2px}
+.learn .track{flex:1;height:6px;align-self:center;background:var(--edge);border-radius:3px;overflow:hidden}
+.learn .track i{display:block;height:100%;background:var(--good)}
+.logrow{display:grid;grid-template-columns:110px 1fr 90px;gap:10px;font-size:14px;text-align:left}
+#clock{position:absolute;left:0;bottom:0;height:5px;width:100%;background:var(--beam);transform-origin:left}
+#clock.low{background:var(--hit)}
+.controls .row{justify-content:flex-start}
 </style>
 </head>
 <body>
@@ -67,9 +81,10 @@ input[type=range]{width:110px;accent-color:var(--beam)}
     <canvas id="c" aria-hidden="true"></canvas>
     <div id="msg" role="status"></div>
     <div id="after"></div>
+    <div id="clock" hidden></div>
   </div>
   <div class="controls">
-    <button id="replay">↻ Replay interval</button>
+    <div class="row"><button id="replay">↻ Replay</button><button id="scan">Scanner</button><button id="menu">Pause</button></div>
     <label>Drone <input id="vol" type="range" min="0" max="100" value="55"></label>
   </div>
   <div id="answers"></div>
@@ -94,7 +109,17 @@ const LEVELS=[
  {name:'Saturn Rings',key:'E',tonic:[2,64],set:[1,2,3,4,5,6,7,8,9,10,11,12],dir:'up',planet:'#f3d98b',ring:1,drone:['triangle',2200,.6,8,'Ringing orbit']},
  {name:'Neptune',key:'A♭',tonic:[5,68],set:[1,2,3,4,5,6,7,8,9,10,11,12],dir:'down',planet:'#3fb6d8',drone:['square',700,.25,11,'Icy pulse']},
  {name:'Deep Space',key:'F♯',tonic:[3,66],set:[1,2,3,4,5,6,7,8,9,10,11,12],dir:'both',planet:'#9b6bff',drone:['sawtooth',650,.9,14,'Warped void']}];
-const NEED=8;
+// limit = seconds to answer in the first and last sector (0 = untimed); replays = per asteroid
+const MODES={
+ cadet:{name:'Cadet',need:6,limit:0,replays:Infinity,scans:2,mult:1,blurb:'No clock. 6 dodges a sector.'},
+ pilot:{name:'Pilot',need:8,limit:[15,10],replays:Infinity,scans:1,mult:1.5,blurb:'15 to 10 seconds. 8 dodges. Score ×1.5.'},
+ commander:{name:'Commander',need:10,limit:[8,5],replays:1,scans:0,mult:2.5,blurb:'8 to 5 seconds. 10 dodges, 1 replay each. Score ×2.5.'}};
+// need = sectors cleared, on any difficulty
+const PAINTS=[
+ {name:'Standard issue',need:0,fin:'#4fe3ff',flame:'#ffb347'},{name:'Lunar silver',need:1,fin:'#c9cce0',flame:'#8fd0ff'},
+ {name:'Mars red',need:3,fin:'#ff7a4a',flame:'#ffe08a'},{name:'Ring gold',need:5,fin:'#ffd257',flame:'#ff8ad8'},
+ {name:'Deep Space violet',need:8,fin:'#b58bff',flame:'#6dffb0'}];
+const RANKS=['Stardust','Moonwalker','Red Planet Scout','Belt Runner','Storm Rider','Ring Racer','Ice Navigator','Void Walker','Master Musicnaut'];
 
 /* ---------- audio ---------- */
 let ac,master,droneBus,drone=null,notes=[];
@@ -105,7 +130,7 @@ function audio(){
     master=ac.createDynamicsCompressor();master.connect(ac.destination);
     droneBus=ac.createGain();droneBus.connect(master);setVol();
   }
-  if(ac.state!=='running')ac.resume();
+  if(ac.state!=='running'&&!document.hidden)ac.resume();
 }
 function setVol(){if(droneBus)droneBus.gain.value=$('vol').value/100*.45}
 function startDrone(L){
@@ -131,17 +156,22 @@ function tone(m,when,len){
     o.connect(v);v.connect(g);o.start(when);o.stop(when+len);notes.push(o);o.onended=()=>notes=notes.filter(n=>n!==o);
   });
 }
-function playIv(semi,sign){
+const PAIR=1.7; // seconds between intervals in a swarm
+function playSeq(items){
   audio();notes.forEach(o=>{try{o.stop()}catch(e){}});
-  const t=ac.currentTime+.05,m=S.L.tonic[1];
-  tone(m,t,.9);tone(m+semi*sign,t+.75,1.4);
+  const m=S.L.tonic[1];
+  items.forEach(({s,sign},i)=>{const t=ac.currentTime+.05+i*PAIR;tone(m,t,.9);tone(m+s*sign,t+.75,i<items.length-1?.9:1.4)});
 }
-function thud(){
-  const n=ac.sampleRate*.5,b=ac.createBuffer(1,n,ac.sampleRate),d=b.getChannelData(0);
+const playIv=(s,sign)=>playSeq([{s,sign}]);
+// filtered noise: a low thud for a hit, a sweep for a dodge or a warp jump
+function noise(len,from,to,vol){
+  const n=ac.sampleRate*len|0,b=ac.createBuffer(1,n,ac.sampleRate),d=b.getChannelData(0);
   for(let i=0;i<n;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/n,3);
   const s=ac.createBufferSource(),f=ac.createBiquadFilter(),g=ac.createGain();
-  s.buffer=b;f.type='lowpass';f.frequency.value=300;g.gain.value=.6;s.connect(f);f.connect(g);g.connect(master);s.start();
+  s.buffer=b;f.type='lowpass';f.frequency.setValueAtTime(from,ac.currentTime);f.frequency.exponentialRampToValueAtTime(to,ac.currentTime+len);g.gain.value=vol;s.connect(f);f.connect(g);g.connect(master);s.start();
 }
+
+const thud=()=>noise(.5,300,300,.6),whoosh=()=>noise(.35,500,2600,.16);
 
 /* ---------- spelling ---------- */
 function spell(semi,sign){
@@ -151,38 +181,91 @@ function spell(semi,sign){
   return letters[i]+({'-2':'♭♭','-1':'♭',0:'',1:'♯',2:'x'})[diff];
 }
 
+/* ---------- saved progress ---------- */
+// reached[mode] = sectors cleared; log['3+'] = [right, asked] for a rising minor 3rd, '3-' for falling
+const save={mode:'cadet',paint:0,reached:{},best:{},log:{}};
+try{
+  const old=+localStorage.getItem('musicnauts-best');if(old)save.best.cadet=old;
+  Object.assign(save,JSON.parse(localStorage.getItem('musicnauts-save'))||{});
+}catch(e){}
+if(!MODES[save.mode])save.mode='cadet';
+function store(){try{localStorage.setItem('musicnauts-save',JSON.stringify(save))}catch(e){}}
+const cleared=()=>Math.max(0,...Object.values(save.reached));
+const logKey=(s,sign)=>s+(sign>0?'+':'-');
+
 /* ---------- game ---------- */
 let S={L:LEVELS[0]},timer=0,overlayOpen=true;
-let best=0;try{best=+localStorage.getItem('musicnauts-best')||0}catch(e){}
 function hud(){
   $('sector').textContent=(S.level+1||1)+'. '+S.L.name;$('key').textContent=S.L.key;
-  $('prog').textContent=(S.done||0)+' / '+NEED;$('score').textContent=S.score||0;
+  $('prog').textContent=(S.done||0)+' / '+S.mode.need;$('score').textContent=S.score||0;
   const n=S.lives??3;$('lives').textContent='▲'.repeat(n)+'△'.repeat(3-n);
+  tools();
+}
+function tools(){
+  const live=!!S.q&&!S.locked,left=S.q?S.q.replays:S.mode.replays;
+  $('replay').textContent='↻ Replay'+(left<Infinity&&live?` (${left})`:'');
+  $('replay').disabled=!S.q||(live&&!left);
+  $('scan').textContent=`Scanner (${S.scans||0})`;
+  $('scan').disabled=!live||!S.scans||S.q.scanned;
 }
 function say(text,cls){$('msg').textContent=text;$('msg').className=cls||''}
 function show(html){$('card').innerHTML=html;$('overlay').hidden=false;$('overlay').scrollTop=0;overlayOpen=true}
 function hide(){$('overlay').hidden=true;overlayOpen=false}
 function title(){
+  clearTimeout(timer);S.q=null;S.locked=true;rocks=[];$('after').innerHTML='';$('clock').hidden=true;say('');tools();
+  const top=Math.min(save.reached[save.mode]||0,LEVELS.length-1),best=save.best[save.mode];
   show(`<span class="eyebrow">An interval expedition</span><h1>MUSICNAUTS</h1>
-  <p>A drone holds your home note. Listen to the interval and name it to dodge the asteroid. Miss, and your ship takes the hit. You get 3 lives for the whole voyage.</p>
-  <p>Eight sectors, each in a new key.${best?' Best score: '+best+'.':''} Turn your sound on.</p>
-  <button class="primary" id="go">Launch</button>`);
-  $('go').onclick=()=>{audio();newGame()};
+  <p>A drone holds your home note. Name the interval you hear to dodge the asteroid. Miss, and your ship takes the hit. You get 3 lives for the whole voyage.</p>
+  <div class="modes" role="group" aria-label="Difficulty">${Object.entries(MODES).map(([id,m])=>
+    `<button data-mode="${id}" aria-pressed="${id===save.mode}"><b>${m.name}</b>${m.blurb}</button>`).join('')}</div>
+  ${top?`<label class="row">Start at <select id="from">${LEVELS.slice(0,top+1).map((l,i)=>`<option value="${i}">${i+1}. ${l.name}</option>`).join('')}</select></label>`:''}
+  <button class="primary" id="go">Launch</button>
+  <div class="row"><button id="log">Flight log</button><button id="hangar">Hangar</button></div>
+  <p>${best?`Best as ${MODES[save.mode].name}: ${best}. `:''}Turn your sound on.</p>`);
+  $('card').querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{
+    save.mode=b.dataset.mode;store();title();$('card').querySelector(`[data-mode=${save.mode}]`).focus()});
+  $('go').onclick=()=>{audio();newGame(+($('from')?.value||0))};
+  $('log').onclick=flightLog;$('hangar').onclick=hangar;
 }
-function newGame(){S={level:0,lives:3,score:0,streak:0};briefing()}
-function briefing(){
+function flightLog(){
+  const rows=[];
+  for(const sign of [1,-1])for(let s=1;s<=12;s++){
+    const e=save.log[logKey(s,sign)];
+    if(e){const pct=Math.round(e[0]/e[1]*100);
+      rows.push(`<div class="logrow"><span>${IV[s][0]} ${sign>0?'rising':'falling'}</span><span class="track"><i style="width:${pct}%"></i></span><span>${pct}% of ${e[1]}</span></div>`)}
+  }
+  show(`<span class="eyebrow">Flight log</span><h2>Your ear so far</h2>
+  <p>${rows.length?'Asteroids lean toward the intervals you miss most.':'Nothing logged yet. Fly a sector and your accuracy for each interval shows up here.'}</p>
+  <div class="learn">${rows.join('')}</div><button class="primary" id="go">Back</button>`);
+  $('go').onclick=title;
+}
+function hangar(){
+  const c=cleared();
+  show(`<span class="eyebrow">Hangar</span><h2>Paint your ship</h2><p>Clear sectors on any difficulty to unlock more.</p>
+  <div class="learn">${PAINTS.map((p,i)=>`<button data-p="${i}" aria-pressed="${i===save.paint}" ${c<p.need?'disabled':''}>
+    <span><i class="paint" style="background:${p.fin}"></i>${p.name}</span><span>${c<p.need?`Clear sector ${p.need}`:i===save.paint?'Flying':'Unlocked'}</span></button>`).join('')}</div>
+  <button class="primary" id="go">Back</button>`);
+  $('card').querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>{save.paint=+b.dataset.p;store();hangar()});
+  $('go').onclick=title;
+}
+function newGame(level){
+  const mode=MODES[save.mode];
+  S={mode,level,lives:3,score:0,streak:0,top:0,right:0,asked:0,scans:mode.scans};briefing();
+}
+function briefing(news=''){
   clearTimeout(timer);
   S.L=LEVELS[S.level];S.done=0;S.q=null;S.locked=true;S.last=null;
-  rock.state='gone';startDrone(S.L);hud();say('');$('after').innerHTML='';buttons();
+  rocks=[];startDrone(S.L);hud();say('');$('after').innerHTML='';$('clock').hidden=true;buttons();
   const L=S.L,dirText={up:'Intervals rise from the tonic.',down:'New twist: intervals now fall from the tonic.',both:'Intervals can rise or fall.'}[L.dir];
-  show(`<span class="eyebrow">Sector ${S.level+1} of ${LEVELS.length} · Key of ${L.key}</span><h2>${L.name}</h2>
-  <p>${L.drone[4]}. ${dirText} Dodge ${NEED} asteroids to jump onward.</p>
+  show(`<span class="eyebrow">Sector ${S.level+1} of ${LEVELS.length} · Key of ${L.key} · ${S.mode.name}</span><h2>${L.name}</h2>
+  ${news?`<p style="color:var(--good)">${news}</p>`:''}
+  <p>${L.drone[4]}. ${dirText} Dodge ${S.mode.need} to jump onward. The last one is a swarm: ${swarmSize()} intervals in a row, named in order.</p>
   <p>Flight school: tap to hear each one.</p><div class="learn">${L.set.map(s=>{
     const song=L.dir==='down'?(DOWN[s]?'Falling: '+DOWN[s]:'Listen for the fall'):IV[s][2];
     return `<button data-s="${s}"><span>▶ ${IV[s][1]}</span><span>${song}</span></button>`}).join('')}</div>
-  <button class="primary" id="go">Start sector</button>`);
+  <div class="row"><button class="primary" id="go">Start sector</button><button id="quit">Main menu</button></div>`);
   $('card').querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>playIv(+b.dataset.s,L.dir==='down'?-1:1));
-  $('go').onclick=()=>{hide();next()};
+  $('go').onclick=()=>{hide();next()};$('quit').onclick=title;
 }
 function buttons(){
   $('answers').innerHTML='';
@@ -191,56 +274,121 @@ function buttons(){
     b.innerHTML=`<b>${IV[s][0]}</b>${IV[s][1]}`;b.onclick=()=>answer(s);$('answers').appendChild(b);
   });
 }
+const swarmSize=()=>S.level<4?2:3;
+// weaker intervals come up more often; never the same one twice running
+function pick(){
+  const {set,dir}=S.L,pool=[];
+  for(const sign of dir==='up'?[1]:dir==='down'?[-1]:[1,-1])for(const s of set)if(s!==S.last){
+    const [r,n]=save.log[logKey(s,sign)]||[0,0];pool.push({s,sign,w:1+3*(1-(r+2)/(n+2))});
+  }
+  let t=Math.random()*pool.reduce((a,p)=>a+p.w,0);
+  const p=pool.find(p=>(t-=p.w)<0)||pool[0];S.last=p.s;return {s:p.s,sign:p.sign};
+}
+function openAnswers(){[...$('answers').children].forEach(b=>{b.disabled=false;b.className=''});S.q.scanned=false;S.locked=false;tools()}
+function ask(){
+  const q=S.q,n=q.items.length,sign=S.L.dir==='both'?(q.items[q.at].sign>0?' (rising)':' (falling)'):'';
+  say(n>1?`Swarm! Name interval ${q.at+1} of ${n}${sign}`:q.gold?`Gold asteroid! Triple points${sign}`:`Asteroid incoming! Name the interval${sign}`);
+}
 function next(){
   clearTimeout(timer);$('after').innerHTML='';
-  const set=S.L.set;let s;
-  do{s=set[Math.random()*set.length|0]}while(s===S.last);
-  const sign=S.L.dir==='up'?1:S.L.dir==='down'?-1:(Math.random()<.5?1:-1);
-  S.q={s,sign};S.last=s;S.locked=false;
-  [...$('answers').children].forEach(b=>{b.disabled=false;b.className=''});
-  say('Asteroid incoming! Name the interval'+(S.L.dir==='both'?(sign>0?' (rising)':' (falling)'):''));
-  rock.spawn();playIv(s,sign);
+  const n=S.done===S.mode.need-1?swarmSize():1,items=Array.from({length:n},pick),gold=n===1&&Math.random()<.12;
+  const lim=S.mode.limit,limit=lim?(lim[0]+(lim[1]-lim[0])*S.level/(LEVELS.length-1))*(1+(n-1)*.6):0;
+  // the clock starts once the last interval has sounded
+  S.q={items,at:0,gold,limit,left:limit,wait:(n-1)*PAIR+1.5,replays:S.mode.replays};
+  openAnswers();ask();spawnRocks(n,gold);playSeq(items);
 }
+function tick(dt){
+  const q=S.q,on=!!q&&q.limit>0&&!S.locked;
+  if(on&&!overlayOpen){
+    if(q.wait>0)q.wait-=dt;else q.left-=dt;
+    if(q.left<=0){q.left=0;answer(0)}
+  }
+  $('clock').hidden=!on;
+  if(on){$('clock').style.transform=`scaleX(${q.left/q.limit})`;$('clock').className=q.left<q.limit*.3?'low':''}
+}
+// g is the guessed interval, or 0 when the clock ran out
 function answer(g){
   if(S.locked||overlayOpen)return;S.locked=true;
-  const {s,sign}=S.q,ok=g===s,arrow=`${spell(0,1)} ${sign>0?'up':'down'} to ${spell(s,sign)}`;
+  const q=S.q,{s,sign}=q.items[q.at],ok=g===s,arrow=`${spell(0,1)} ${sign>0?'up':'down'} to ${spell(s,sign)}`;
+  const e=save.log[logKey(s,sign)]||=[0,0];e[1]++;S.asked++;if(ok){e[0]++;S.right++}
   [...$('answers').children].forEach(b=>{const v=+b.dataset.s;b.disabled=true;if(v===s)b.className='right';else if(v===g)b.className='wrong'});
   if(ok){
-    S.done++;S.streak++;S.score+=(S.level+1)*(100+Math.min(S.streak-1,5)*20);
-    ship.dodge();rock.state='pass';
-    say(`Dodged! ${IV[s][1]}: ${arrow}`,'good');
-    saveBest();hud();
-    timer=setTimeout(()=>{if(S.done>=NEED)levelUp();else next()},1900);
+    S.streak++;S.top=Math.max(S.top,S.streak);
+    const speed=q.limit?1+.5*q.left/q.limit:1;
+    S.score+=Math.round((S.level+1)*(100+Math.min(S.streak-1,5)*20)*S.mode.mult*speed*(q.gold?3:1)/10)*10;
+    let extra='';if(S.streak%5===0&&S.scans<3){S.scans++;extra=` ${S.streak} in a row: +1 scanner`}
+    ship.dodge();rockHit('pass');whoosh();
+    say(`Dodged! ${IV[s][1]}: ${arrow}.${extra}`,'good');
+    if(S.score>(save.best[save.mode]||0))save.best[save.mode]=S.score;
+    q.at++;
+    const more=q.at<q.items.length;
+    if(!more)S.done++;
+    // the short lock keeps a double tap from answering the next one in a swarm
+    timer=setTimeout(advance,more?700:1900);
   }else{
-    S.lives--;S.streak=0;rock.state='crash';hud();
-    say(`Hit! That was a ${IV[s][1]}: ${arrow}`,'bad');
+    S.lives--;S.streak=0;rockHit('crash');rocks.forEach(r=>{if(r.state==='come')r.state='pass'});
+    say(`${g?'Hit!':'Too slow!'} That was a ${IV[s][1]}: ${arrow}`,'bad');
     const add=(t,fn)=>{const b=document.createElement('button');b.textContent=t;b.onclick=fn;$('after').appendChild(b);return b};
-    add('▶ Correct answer',()=>playIv(s,sign));
-    add('▶ Your guess',()=>playIv(g,sign));
+    add('▶ Correct answer',()=>{clearTimeout(timer);playIv(s,sign)});
+    if(g)add('▶ Your guess',()=>{clearTimeout(timer);playIv(g,sign)});
     add(S.lives?'Fly on':'See results',()=>{if(S.lives)next();else over()}).className='primary';
     timer=setTimeout(()=>playIv(s,sign),900);
   }
+  store();hud();
 }
-function saveBest(){if(S.score>best){best=S.score;try{localStorage.setItem('musicnauts-best',best)}catch(e){}}}
+function advance(){
+  if(S.q.at<S.q.items.length){openAnswers();ask()}
+  else if(S.done>=S.mode.need)levelUp();
+  else next();
+}
 function levelUp(){
-  if(S.level<LEVELS.length-1){S.level++;briefing();return}
-  S.locked=true;
-  show(`<span class="eyebrow">Voyage complete</span><h2>You crossed Deep Space</h2><p>Score ${S.score} with ${S.lives} ${S.lives===1?'life':'lives'} left.</p><button class="primary" id="go">Fly again</button>`);
-  $('go').onclick=newGame;
+  const before=cleared();
+  save.reached[save.mode]=Math.max(save.reached[save.mode]||0,S.level+1);store();
+  const paint=PAINTS.find(p=>p.need>before&&p.need<=cleared()),news=paint?`New ship paint unlocked: ${paint.name}. Find it in the hangar.`:'';
+  warp=1;noise(1.2,200,3500,.25);
+  if(S.level<LEVELS.length-1){S.level++;briefing(news);return}
+  results('Voyage complete','You crossed Deep Space',RANKS[8],news);
 }
-function over(){
-  clearTimeout(timer);$('after').innerHTML='';
-  show(`<span class="eyebrow">Ship lost</span><h2>Out of lives at ${S.L.name}</h2><p>Score ${S.score}. Best ${best}.</p><button class="primary" id="go">Fly again</button>`);
-  $('go').onclick=newGame;
+function over(){results('Ship lost','Out of lives at '+S.L.name,RANKS[S.level])}
+function results(eyebrow,head,rank,news=''){
+  clearTimeout(timer);$('after').innerHTML='';S.locked=true;
+  show(`<span class="eyebrow">${eyebrow} · ${S.mode.name}</span><h2>${head}</h2><p>Rank: <b style="color:var(--flare)">${rank}</b></p>
+  ${news?`<p style="color:var(--good)">${news}</p>`:''}
+  <p>Score ${S.score}. Best ${save.best[save.mode]||0}.<br>${S.right} of ${S.asked} intervals right, longest streak ${S.top}.</p>
+  <div class="row"><button class="primary" id="go">Fly again</button><button id="quit">Main menu</button></div>`);
+  $('go').onclick=()=>newGame(0);$('quit').onclick=title;
 }
-$('replay').onclick=()=>{if(S.q&&!overlayOpen){clearTimeout(S.locked&&!$('after').children.length?0:timer);playIv(S.q.s,S.q.sign)}};
+function pause(){
+  if(overlayOpen)return;
+  clearTimeout(timer);
+  show(`<h2>Paused</h2><p>Leaving ends this voyage. Your best score and unlocked sectors are kept.</p>
+  <div class="row"><button class="primary" id="go">Resume</button><button id="quit">Main menu</button></div>`);
+  $('go').onclick=()=>{hide();if(S.locked&&!$('after').children.length)advance()};$('quit').onclick=title;$('go').focus();
+}
+$('replay').onclick=()=>{
+  const q=S.q;if(!q||overlayOpen||(!S.locked&&!q.replays))return;
+  if(!S.locked)q.replays--;
+  if($('after').children.length)clearTimeout(timer);
+  playSeq(q.items);tools();
+};
+// scanner: rules out half of the wrong answers
+$('scan').onclick=()=>{
+  const q=S.q;if(!q||S.locked||overlayOpen||q.scanned||!S.scans)return;
+  S.scans--;q.scanned=true;
+  const wrong=[...$('answers').children].filter(b=>+b.dataset.s!==q.items[q.at].s);
+  for(let n=Math.ceil(wrong.length/2);n--;)wrong.splice(Math.random()*wrong.length|0,1)[0].disabled=true;
+  tools();
+};
+$('menu').onclick=pause;
 $('vol').oninput=setVol;
 addEventListener('keydown',e=>{
   if(e.repeat||overlayOpen||e.target.tagName==='INPUT'||e.ctrlKey||e.metaKey)return;
   const k=e.key.toLowerCase();
   if(k==='r'){$('replay').click();return}
-  const i='1234567890-='.indexOf(e.key);
-  if(i>=0&&S.L.set[i])answer(S.L.set[i]);
+  if(k==='s'){$('scan').click();return}
+  if(k==='escape'||k==='p'){pause();return}
+  const b=$('answers').children['1234567890-='.indexOf(e.key)];
+  if(b&&!b.disabled)answer(+b.dataset.s);
 });
 document.addEventListener('visibilitychange',()=>{if(ac){document.hidden?ac.suspend():ac.resume()}});
 
@@ -251,14 +399,17 @@ new ResizeObserver(()=>{const d=devicePixelRatio||1;W=cv.clientWidth;H=cv.client
 const stars=Array.from({length:110},()=>({x:Math.random(),y:Math.random(),z:Math.random()*.9+.1}));
 let bits=[];
 const ship={y:0,target:0,flash:0,dodge(){this.target=Math.random()<.5?-1:1;setTimeout(()=>this.target=0,900)}};
-const rock={state:'gone',x:1.2,y:0,a:0,pts:Array.from({length:11},()=>.75+Math.random()*.35),spawn(){this.state='come';this.x=1.15;this.y=0;this.pts=this.pts.map(()=>.75+Math.random()*.35)}};
+let rocks=[],warp=0;
+const jag=()=>Array.from({length:11},()=>.75+Math.random()*.35);
+function spawnRocks(n,gold){rocks=Array.from({length:n},(_,i)=>({state:'come',gold,x:1.15+i*.15,dy:n>1?(i%2?.09:-.05):0,a:Math.random()*6,pts:jag()}))}
+const rockHit=state=>{const r=rocks.find(r=>r.state==='come');if(r)r.state=state};
 function boom(px,py){for(let i=0;i<34;i++){const a=Math.random()*7,v=1+Math.random()*4;bits.push({x:px,y:py,vx:Math.cos(a)*v,vy:Math.sin(a)*v,l:1})}}
 let prev=performance.now();
 function frame(now){
-  const k=Math.min((now-prev)/16.7,3);prev=now;
+  const k=Math.min((now-prev)/16.7,3);tick(Math.min(now-prev,100)/1000);prev=now;warp=Math.max(0,warp-.012*k);
   x.clearRect(0,0,W,H);
   x.fillStyle='#eef1ff';
-  stars.forEach(s=>{if(!calm)s.x-=.0009*s.z*k;if(s.x<0){s.x=1;s.y=Math.random()}x.globalAlpha=s.z;x.fillRect(s.x*W,s.y*H,s.z*2.4,s.z*2.4)});
+  stars.forEach(s=>{if(!calm)s.x-=(.0009+warp*.03)*s.z*k;if(s.x<0){s.x=1;s.y=Math.random()}x.globalAlpha=s.z;x.fillRect(s.x*W,s.y*H,s.z*(2.4+(calm?0:warp*90)),s.z*2.4)});
   x.globalAlpha=1;
   const R=Math.min(W,H)*.34,px=W*.84,py=H*.86,col=S.L.planet;
   const g=x.createRadialGradient(px-R*.4,py-R*.4,R*.1,px,py,R);g.addColorStop(0,col);g.addColorStop(1,'#0c0f2a');
@@ -267,32 +418,37 @@ function frame(now){
   const sz=Math.max(16,Math.min(34,H*.11)),sx=Math.max(sz*2.2,W*.18);
   ship.y+=(ship.target*H*.26-ship.y)*.14*k;ship.flash=Math.max(0,ship.flash-.025*k);
   const sy=H*.55+ship.y+(calm?0:Math.sin(now/600)*4);
-  x.save();x.translate(sx,sy);x.rotate(ship.target*.18);
-  x.fillStyle='#ffb347';x.beginPath();x.moveTo(-sz,-sz*.3);x.lineTo(-sz*(1.6+Math.random()*.5),0);x.lineTo(-sz,sz*.3);x.fill();
-  x.fillStyle='#4fe3ff';x.beginPath();x.moveTo(-sz*.5,-sz*.4);x.lineTo(-sz*1.1,-sz);x.lineTo(sz*.1,-sz*.4);x.moveTo(-sz*.5,sz*.4);x.lineTo(-sz*1.1,sz);x.lineTo(sz*.1,sz*.4);x.fill();
+  x.save();x.translate(sx,sy);x.rotate(ship.target*.18);const paint=PAINTS[save.paint]||PAINTS[0];
+  x.fillStyle=paint.flame;x.beginPath();x.moveTo(-sz,-sz*.3);x.lineTo(-sz*(1.6+Math.random()*.5),0);x.lineTo(-sz,sz*.3);x.fill();
+  x.fillStyle=paint.fin;x.beginPath();x.moveTo(-sz*.5,-sz*.4);x.lineTo(-sz*1.1,-sz);x.lineTo(sz*.1,-sz*.4);x.moveTo(-sz*.5,sz*.4);x.lineTo(-sz*1.1,sz);x.lineTo(sz*.1,sz*.4);x.fill();
   x.fillStyle=ship.flash>0?'#ff5c7a':'#eef1ff';x.beginPath();x.moveTo(sz*1.5,0);x.quadraticCurveTo(sz*.4,-sz*.75,-sz,-sz*.45);x.lineTo(-sz,sz*.45);x.quadraticCurveTo(sz*.4,sz*.75,sz*1.5,0);x.fill();
   x.fillStyle='#303a78';x.beginPath();x.arc(sz*.35,0,sz*.25,0,7);x.fill();
   x.restore();
-  if(rock.state!=='gone'){
-    const hold=Math.max(.6,(sx+sz*4)/W);
-    if(rock.state==='come')rock.x+=(hold-rock.x)*.035*k;
-    else rock.x-=(rock.state==='crash'?.028:.022)*k;
-    if(!calm)rock.a+=.012*k;
-    const rx=rock.x*W,ry=H*.55;
-    x.save();x.translate(rx,ry);x.rotate(rock.a);const r=sz*1.35;
-    x.fillStyle='#8b7a72';x.beginPath();rock.pts.forEach((p,i)=>{const a=i/rock.pts.length*6.283;x.lineTo(Math.cos(a)*r*p,Math.sin(a)*r*p)});x.closePath();x.fill();
-    x.fillStyle='#5d504d';[[-.3,-.2,.22],[.32,.25,.16],[.15,-.4,.1]].forEach(([a,b,c])=>{x.beginPath();x.arc(a*r,b*r,c*r,0,7);x.fill()});
+  // a waiting asteroid closes in as the clock runs down
+  const hold=Math.max(.6,(sx+sz*4)/W),near=(sx+sz*3.2)/W,q=S.q,used=q&&q.limit?1-q.left/q.limit:0;
+  let line=0;
+  rocks.forEach(o=>{
+    if(o.state==='come')o.x+=(hold+(near-hold)*used+line++*Math.min(sz*2.8/W,.17)-o.x)*.05*k;
+    else o.x-=(o.state==='crash'?.028:.022)*k;
+    if(!calm)o.a+=.012*k;
+    const rx=o.x*W,ry=H*(.55+o.dy);
+    x.save();x.translate(rx,ry);x.rotate(o.a);const r=sz*1.35;
+    if(o.gold){x.shadowColor='#ffd257';x.shadowBlur=24}
+    x.fillStyle=o.gold?'#f0b93a':'#8b7a72';x.beginPath();o.pts.forEach((p,i)=>{const a=i/o.pts.length*6.283;x.lineTo(Math.cos(a)*r*p,Math.sin(a)*r*p)});x.closePath();x.fill();
+    x.shadowBlur=0;
+    x.fillStyle=o.gold?'#b07d12':'#5d504d';[[-.3,-.2,.22],[.32,.25,.16],[.15,-.4,.1]].forEach(([a,b,c])=>{x.beginPath();x.arc(a*r,b*r,c*r,0,7);x.fill()});
     x.restore();
-    if(rock.state==='crash'&&rx<sx+sz*1.8){rock.state='gone';boom(sx+sz,ry);ship.flash=1;thud()}
-    if(rx<-60)rock.state='gone';
-  }
+    if(o.state==='crash'&&rx<sx+sz*1.8){o.state='gone';boom(sx+sz,ry);ship.flash=1;thud()}
+    if(rx<-60)o.state='gone';
+  });
+  rocks=rocks.filter(o=>o.state!=='gone');
   bits=bits.filter(b=>b.l>0);
   bits.forEach(b=>{b.x+=b.vx*k;b.y+=b.vy*k;b.l-=.025*k;x.globalAlpha=Math.max(0,b.l);x.fillStyle=b.l>.5?'#ffb347':'#ff5c7a';x.fillRect(b.x,b.y,4,4)});
   x.globalAlpha=1;
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
-hud();buttons();title();
+S.mode=MODES[save.mode];hud();buttons();title();
 </script>
 </body>
 </html>
